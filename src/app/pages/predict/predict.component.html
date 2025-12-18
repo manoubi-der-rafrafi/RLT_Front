@@ -1,0 +1,230 @@
+<div class="predict">
+  <h2>Predict</h2>
+
+  <ng-container *ngIf="modelName; else noModel">
+    <p class="subtitle">Modele cible : <strong>{{ modelName }}</strong></p>
+
+    <div *ngIf="loading">Chargement des features...</div>
+    <div class="error" *ngIf="error">{{ error }}</div>
+
+    <form *ngIf="!loading && !error && features.length" (ngSubmit)="onSubmitPredict()">
+      <div class="form-field" *ngFor="let feat of features">
+        <label [for]="feat.name">{{ feat.name }}</label>
+
+        <ng-container *ngIf="feat.options?.length; else freeInput">
+          <select
+            [id]="feat.name"
+            [(ngModel)]="featureValues[feat.name]"
+            [name]="feat.name"
+            required
+          >
+            <option value="" disabled selected hidden>Choisir une valeur</option>
+            <option *ngFor="let opt of feat.options" [value]="opt">{{ opt }}</option>
+          </select>
+        </ng-container>
+
+        <ng-template #freeInput>
+          <input
+            [id]="feat.name"
+            type="text"
+            [(ngModel)]="featureValues[feat.name]"
+            [name]="feat.name"
+            [placeholder]="'Valeur pour ' + feat.name"
+            [attr.inputmode]="feat.type === 'numeric' ? 'decimal' : null"
+          />
+        </ng-template>
+      </div>
+      <button type="submit" [disabled]="predictLoading">Envoyer</button>
+
+      <div class="predict-status">
+        <div *ngIf="predictLoading">Prediction en cours...</div>
+        <div class="error" *ngIf="predictError">{{ predictError }}</div>
+        <div
+          class="result"
+          *ngIf="!predictLoading && (predictResult !== null || rawPredictResult !== null)"
+        >
+          <div>
+            Prediction (modele):
+            <strong>{{ predictResult ?? rawPredictResult }}</strong>
+          </div>
+          <div *ngIf="rawPredictResult !== null && rawPredictResult !== predictResult" class="raw-hint">
+            Valeur brute: {{ rawPredictResult }}
+          </div>
+        </div>
+      </div>
+      <p class="note">Note: la prediction affiche la valeur mappee (ou brute si aucune correspondance).</p>
+    </form>
+
+    <div *ngIf="!loading && !error && !features.length">
+      Aucune feature disponible pour ce modele.
+    </div>
+
+    <div class="predict-analytics" *ngIf="jobEval || jobGridResults || jobGridBest">
+      <h3>Visualisations du modele sauvegarde</h3>
+
+      <div class="card" *ngIf="jobEval">
+        <div class="card-title">A. Performance du modele</div>
+        <div class="card-body charts">
+          <div class="chart-block">
+            <div class="chart-label">Barres RMSE / MAE / R2</div>
+            <div class="bar-chart">
+              <div class="bar-row" *ngFor="let bar of barChartData">
+                <span class="bar-name">{{ bar.label }}</span>
+                <div class="bar-track">
+                  <div class="bar-fill" [style.width.%]="bar.width" [class.positive]="bar.isPositive"></div>
+                </div>
+                <span class="bar-value">{{ bar.display }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-block">
+            <div class="chart-label">Radar (scores normalises)</div>
+            <svg class="radar" viewBox="0 0 200 200">
+              <g class="radar-grid">
+                <polygon *ngFor="let poly of radarGridPolygons" [attr.points]="poly"></polygon>
+              </g>
+              <g class="radar-axes">
+                <line *ngFor="let axis of radarAxes; let i = index" x1="100" y1="100" [attr.x2]="radarLabels[i].x" [attr.y2]="radarLabels[i].y"></line>
+              </g>
+              <polygon class="radar-shape" [attr.points]="radarPolygonPoints"></polygon>
+              <g class="radar-dots">
+                <circle *ngFor="let axis of radarAxes; let i = index" [attr.cx]="radarPoints[i].x" [attr.cy]="radarPoints[i].y" r="3"></circle>
+              </g>
+              <g class="radar-labels">
+                <text *ngFor="let lbl of radarLabels" [attr.x]="lbl.x" [attr.y]="lbl.y">{{ lbl.label }}</text>
+              </g>
+            </svg>
+          </div>
+
+          <div class="chart-block">
+            <div class="chart-label">Jauge R2</div>
+            <div class="gauge">
+              <div class="gauge-fill" [style.width.%]="gaugeR2Width"></div>
+              <div class="gauge-text">R2 : {{ evalMetrics.r2 !== undefined ? (evalMetrics.r2 | number: '1.3-3') : 'n/a' }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" *ngIf="jobGridBest || jobGridResults">
+        <div class="card-title">B. Comparaison des modeles</div>
+        <div class="card-body charts">
+          <div class="chart-block">
+            <div class="chart-label">RMSE par modele (best)</div>
+            <div class="bar-chart">
+              <div class="bar-row" *ngFor="let bar of modelRmseBars">
+                <span class="bar-name">{{ bar.label }}</span>
+                <div class="bar-track">
+                  <div class="bar-fill" [style.width.%]="bar.width" [class.empty]="bar.rmse === undefined"></div>
+                </div>
+                <span class="bar-value">{{ bar.display }}</span>
+              </div>
+            </div>
+            <div class="bar-empty" *ngIf="!hasModelRmseData">Aucune RMSE retournee (grid_results manquant).</div>
+          </div>
+
+          <div class="chart-block" *ngIf="hasLineChartData">
+            <div class="chart-label">RMSE vs n_estimators</div>
+            <svg class="line-chart" viewBox="0 0 260 140">
+              <g class="line-axes">
+                <line x1="20" y1="120" x2="240" y2="120"></line>
+                <line x1="20" y1="20" x2="20" y2="120"></line>
+              </g>
+              <g *ngFor="let serie of lineChartSeries" class="line-serie">
+                <polyline [attr.points]="serie.poly"></polyline>
+                <g *ngFor="let p of serie.points">
+                  <circle [attr.cx]="p.x" [attr.cy]="p.y" r="3"></circle>
+                  <title>{{ serie.label }} | n_estimators={{ p.est }} | RMSE={{ p.rmse }}</title>
+                </g>
+              </g>
+              <text x="5" y="15" class="axis-label">RMSE</text>
+              <text x="200" y="135" class="axis-label">n_estimators</text>
+            </svg>
+          </div>
+
+          <div class="chart-block" *ngIf="hasBoxPlotData">
+            <div class="chart-label">Boxplot RMSE par modele</div>
+            <div class="boxplots">
+              <div class="boxplot" *ngFor="let b of boxPlotData" [class.empty]="!b.stats">
+                <div class="boxplot-label">{{ b.label }}</div>
+                <div class="boxplot-track" *ngIf="b.stats">
+                  <div class="boxplot-range"></div>
+                  <div class="boxplot-box" [style.left.%]="boxScale(b.stats.q1, b.stats.min, b.stats.max)" [style.width.%]="boxWidth(b.stats.q1, b.stats.q3, b.stats.min, b.stats.max)"></div>
+                  <div class="boxplot-median" [style.left.%]="boxScale(b.stats.median, b.stats.min, b.stats.max)"></div>
+                  <div class="boxplot-whisker" [style.left.%]="boxScale(b.stats.min, b.stats.min, b.stats.max)"></div>
+                  <div class="boxplot-whisker" [style.left.%]="boxScale(b.stats.max, b.stats.min, b.stats.max)"></div>
+                </div>
+                <div class="boxplot-empty" *ngIf="!b.stats">n/a</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" *ngIf="hasHyperParamViz">
+        <div class="card-title">C. Hyperparametres optimaux</div>
+        <div class="card-body charts hyper-grid">
+          <p class="muted">Modele analyse : {{ bestEmbeddedModel || 'n/a' }}</p>
+
+          <div class="chart-block" *ngIf="heatmapGrid as heatmap">
+            <div class="chart-label">Heatmap (max_depth x n_estimators -> RMSE)</div>
+            <div class="heatmap">
+              <div class="heatmap-row header">
+                <div class="heatmap-cell label">max_depth / n_estimators</div>
+                <div class="heatmap-cell header" *ngFor="let est of heatmap.ests">n={{ est }}</div>
+              </div>
+              <div class="heatmap-row" *ngFor="let depth of heatmap.depths">
+                <div class="heatmap-cell header">d={{ depth }}</div>
+                <div
+                  class="heatmap-cell value"
+                  *ngFor="let est of heatmap.ests"
+                  [style.background]="heatmap.cells[depth][est].color"
+                >
+                  {{ heatmap.cells[depth][est].display }}
+                </div>
+              </div>
+            </div>
+            <div class="hint">Plus la case est foncee, plus le RMSE est faible (donc meilleur).</div>
+          </div>
+
+          <div class="chart-block" *ngIf="importanceLine">
+            <div class="chart-label">RMSE vs importance_threshold</div>
+            <svg class="line-chart" viewBox="0 0 260 140">
+              <g class="line-axes">
+                <line x1="24" y1="120" x2="236" y2="120"></line>
+                <line x1="24" y1="20" x2="24" y2="120"></line>
+              </g>
+              <polyline [attr.points]="importanceLine.poly" class="line-poly"></polyline>
+              <g *ngFor="let p of importanceLine.points">
+                <circle [attr.cx]="p.x" [attr.cy]="p.y" r="3"></circle>
+                <title>importance_threshold={{ p.thr }} | RMSE={{ p.rmse }}</title>
+              </g>
+            </svg>
+            <div class="hint" *ngIf="importanceLine.best">
+              Seuil optimal ~ {{ importanceLine.best.thr }} (RMSE {{ importanceLine.best.rmse | number: '1.3-3' }}).
+            </div>
+          </div>
+
+          <div class="chart-block" *ngIf="minSamplesBars as msb">
+            <div class="chart-label">Influence de min_samples_leaf</div>
+            <div class="bar-chart">
+              <div class="bar-row" *ngFor="let b of msb.bars">
+                <span class="bar-name">{{ b.label }}</span>
+                <div class="bar-track">
+                  <div class="bar-fill" [style.width.%]="b.width"></div>
+                </div>
+                <span class="bar-value">{{ b.display }}</span>
+              </div>
+            </div>
+            <div class="bar-empty" *ngIf="!msb.hasData">Pas assez de donnees pour calculer l'impact.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </ng-container>
+
+  <ng-template #noModel>
+    <p>Aucun modele selectionne.</p>
+  </ng-template>
+</div>
